@@ -4,7 +4,9 @@
 npm install -g --unsafe-perm homebridge@${HOMEBRIDGE_VERSION-latest}
 
 # test configuration
-DEBUG=* timeout --kill-after 30s --signal SIGINT 20s homebridge --debug --no-qrcode --user-storage-path ./test-configuration --plugin-path ./
+# --kill-after is not used: the timeout shipped with Ubuntu 26.04 (uutils) kills right away with it.
+# It is not needed either, Homebridge force-exits by itself 5 seconds after the signal.
+DEBUG=* timeout --signal SIGINT 20s homebridge --debug --no-qrcode --user-storage-path ./test-configuration --plugin-path ./
 status=$?
 
 # 124 = stopped by timeout, i.e. Homebridge was still running after 20 seconds.
