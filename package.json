@@ -35,7 +35,7 @@
 		"undici": "~8.14.1"
 	},
 	"engines": {
-		"homebridge": "^1.6.0 || ^2.0.0",
+		"homebridge": "^1.8.5 || ^2.0.0",
 		"node": "^22.20.0 || ^24 || ^26"
 	},
 	"devDependencies": {

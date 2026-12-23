@@ -23,8 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Homebridge 1.x does not support Node 26
-        hb-version: ${{ fromJSON(inputs.node-version == '26.x' && '["^2"]' || '["^1", "^2"]') }}
+        # 1.8.5 is the oldest supported Homebridge and only runs on Node 22; 1.x does not support Node 26
+        hb-version: ${{ fromJSON(inputs.node-version == '22.x' && '["1.8.5", "^1", "^2"]' || inputs.node-version == '26.x' && '["^2"]' || '["^1", "^2"]') }}
     name: Launch e2e and integration tests
     uses: ./.github/workflows/e2e-and-integration-tests.yml
     with:
