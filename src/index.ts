@@ -55,6 +55,8 @@ class PiholeSwitch implements AccessoryPlugin {
 			log,
 		);
 
+		api.on("shutdown", () => void this.piholeClient.close());
+
 		this.informationService = new this.hap.Service.AccessoryInformation()
 			.setCharacteristic(this.hap.Characteristic.Manufacturer, config.manufacturer)
 			.setCharacteristic(this.hap.Characteristic.Model, config.model)

@@ -1,6 +1,7 @@
 import { chmod, readFile, writeFile } from "fs/promises";
 import { Logger } from "homebridge";
 import { join } from "path";
+import { setTimeout as sleep } from "timers/promises";
 import { Agent, Dispatcher, request } from "undici";
 import { LogLevel } from "./types";
 
@@ -38,6 +39,10 @@ type SessionResponse = {
 	took?: number;
 };
 
+const LOGIN_ATTEMPTS = 4;
+const LOGIN_RETRY_DELAY_MS = 1000;
+const LOGOUT_TIMEOUT_MS = 3000;
+
 // Only the key and message are kept, the rest of the body could contain sensitive data
 const describeApiError = (error: unknown): string => {
 	if (typeof error !== "object" || error === null) {
@@ -49,9 +54,14 @@ const describeApiError = (error: unknown): string => {
 	return `${message} (${key})`;
 };
 
+type ApiErrorResponse = {
+	error: { key?: string; message?: string } | null;
+};
+
 export class PiholeClient {
 	private dispatcher?: Dispatcher;
 	private session?: Session;
+	private pendingAuthentication?: Promise<void>;
 
 	private readonly baseUrl: string;
 
@@ -81,7 +91,6 @@ export class PiholeClient {
 		method: "GET" | "POST",
 		path: `/${string}`,
 		body?: unknown,
-		throwOnError = true,
 	): Promise<PiholeResponse<Res>> {
 		const url = `${this.baseUrl}${path}`;
 
@@ -105,12 +114,6 @@ export class PiholeClient {
 
 		if (typeof responseBody !== "object" || responseBody === null) {
 			throw new Error("Invalid response", { cause: { method, path, statusCode } });
-		}
-
-		if (throwOnError && "error" in responseBody) {
-			throw new Error(`Api Error: ${describeApiError(responseBody.error)}`, {
-				cause: { method, path, statusCode },
-			});
 		}
 
 		return { body: responseBody as Res, response };
@@ -157,43 +160,124 @@ export class PiholeClient {
 		}
 	}
 
-	private async setupSession() {
-		if (!this.session) {
-			await this.loadSession();
+	private throwOnApiError({ body, response: { statusCode } }: PiholeResponse<object>) {
+		if ("error" in body) {
+			throw new Error(`Api Error: ${describeApiError(body.error)}`, { cause: { statusCode } });
+		}
+	}
+
+	private async login(): Promise<Session> {
+		for (let attempt = 1; ; attempt++) {
+			const result = await this.makeRequest<SessionResponse | ApiErrorResponse>("POST", "/auth", {
+				password: this.options.auth,
+			});
+
+			// Pi-hole accepts only a few logins per second, across all the clients.
+			// api_seats_exceeded has the same status code, but retrying would not help.
+			if (
+				"error" in result.body &&
+				result.body.error?.key === "rate_limiting" &&
+				attempt < LOGIN_ATTEMPTS
+			) {
+				// The random part spreads out accessories that are logging in together
+				await sleep(LOGIN_RETRY_DELAY_MS * (1 + Math.random() / 2));
+				continue;
+			}
+
+			this.throwOnApiError(result);
+
+			const { session } = result.body as SessionResponse;
+
+			if (!session.valid) {
+				throw new Error(`Auth not valid: ${session.message}`);
+			}
+
+			return session;
+		}
+	}
+
+	// Replaces the session rejected by Pi-hole, or creates the first one when there is none.
+	// Simultaneous requests share the same login, otherwise each one would use a Pi-hole API seat.
+	private async authenticate(rejected?: Session): Promise<void> {
+		if (this.session !== rejected) {
+			return; // Already replaced by another request
 		}
 
-		const { body } = await this.makeRequest<SessionResponse>("GET", "/auth", undefined);
+		this.pendingAuthentication ??= (async () => {
+			if (!rejected) {
+				await this.loadSession();
+			}
 
-		if (!body.session.valid) {
+			if (this.session === rejected && this.options.auth) {
+				this.session = await this.login();
+				await this.saveSession(this.session);
+			}
+		})().finally(() => {
+			this.pendingAuthentication = undefined;
+		});
+
+		await this.pendingAuthentication;
+	}
+
+	private async authenticatedRequest<Res extends object>(
+		...args: Parameters<typeof this.makeRequest>
+	): Promise<PiholeResponse<Res>> {
+		if (!this.session) {
+			await this.authenticate();
+		}
+
+		const { session } = this;
+		let result = await this.makeRequest<Res>(...args);
+
+		if (result.response.statusCode === 401) {
 			if (!this.options.auth) {
 				throw new Error("Auth is required");
 			}
 
-			const { body } = await this.makeRequest<SessionResponse>("POST", "/auth", {
-				password: this.options.auth,
-			});
-
-			if (!body.session.valid) {
-				throw new Error(`Auth not valid: ${body.session.message}`);
-			}
-
-			this.session = body.session;
-			await this.saveSession(body.session);
-		} else {
-			this.session = body.session;
+			await this.authenticate(session);
+			result = await this.makeRequest<Res>(...args);
 		}
+
+		this.throwOnApiError(result);
+
+		return result;
 	}
 
 	async setBlocking(blocking: boolean, timer?: number) {
-		await this.setupSession();
-
-		return this.makeRequest<BlockingResponse>("POST", "/dns/blocking", { blocking, timer });
+		return this.authenticatedRequest<BlockingResponse>("POST", "/dns/blocking", {
+			blocking,
+			timer,
+		});
 	}
 
 	async getBlocking() {
-		await this.setupSession();
+		return this.authenticatedRequest<BlockingResponse>("GET", "/dns/blocking");
+	}
 
-		return this.makeRequest<BlockingResponse>("GET", "/dns/blocking");
+	// Frees the Pi-hole API seat, unless the session is persisted to be used after a restart
+	async close() {
+		try {
+			await this.pendingAuthentication?.catch(() => undefined); // Already reported by the request
+
+			if (this.options.sessionPath || !this.session?.sid) {
+				return;
+			}
+
+			const { sid } = this.session;
+			this.session = undefined;
+
+			const { statusCode, body } = await request(`${this.baseUrl}/auth`, {
+				method: "DELETE",
+				dispatcher: this.dispatcher,
+				headers: { "User-Agent": "homebridge-pihole", "X-FTL-SID": sid },
+				signal: AbortSignal.timeout(LOGOUT_TIMEOUT_MS),
+			});
+			await body.dump();
+
+			this.logInfo(`DELETE /auth: ${statusCode}`);
+		} catch (e) {
+			this.logError("Failed to close the session", e);
+		}
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
