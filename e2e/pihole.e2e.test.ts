@@ -199,7 +199,10 @@ describe("Pihole Plugin E2E with Docker", () => {
 
 		// Initialize Homebridge
 		console.log("Starting Homebridge...");
-		const hbBin = path.resolve(require.resolve("homebridge"), "../../bin/homebridge");
+		// The bin file name differs between Homebridge 1.x and 2.x, so read it from the manifest
+		const hbRoot = path.resolve(__dirname, "../node_modules/homebridge");
+		const hbManifest = JSON.parse(fs.readFileSync(path.join(hbRoot, "package.json"), "utf-8"));
+		const hbBin = path.join(hbRoot, hbManifest.bin.homebridge);
 
 		hbProcess = spawn(
 			process.execPath,

@@ -12,8 +12,8 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
       - run: npm install
@@ -23,9 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hb-version: ["latest", "^2.0.0-beta"]
-        include:
-          - node-version: ${{ inputs.node-version }}
+        # 1.8.5 is the oldest supported Homebridge and only runs on Node 22; 1.x does not support Node 26
+        hb-version: ${{ fromJSON(inputs.node-version == '22.x' && '["1.8.5", "^1", "^2"]' || inputs.node-version == '26.x' && '["^2"]' || '["^1", "^2"]') }}
     name: Launch e2e and integration tests
     uses: ./.github/workflows/e2e-and-integration-tests.yml
     with:
@@ -36,8 +35,8 @@ jobs:
     name: PiholeClient Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
       - run: npm install
