@@ -12,7 +12,7 @@ const DEFAULT_CONFIG = {
 	"serial-number": "123-456-789",
 	"path": "/api",
 	"baseUrl": "http://localhost",
-	"logLevel": LogLevel.INFO,
+	"logLevel": LogLevel.ERROR,
 	"rejectUnauthorized": true,
 	"reversed": false,
 	"persistSession": false,
@@ -103,11 +103,11 @@ class PiholeSwitch implements AccessoryPlugin {
 
 	private postRequest(response: PiholeResponse<BlockingResponse>, reversed: boolean) {
 		const {
-			body: { blocking },
+			body: { blocking, timer },
 		} = response;
 
 		if (this.logLevel >= LogLevel.INFO) {
-			this.log.info(JSON.stringify({ ...response, response: { ...response.response, body: {} } }));
+			this.log.info(`Pi-hole blocking is ${blocking}${timer ? ` for ${Math.ceil(timer)} s` : ""}`);
 		}
 
 		if (blocking === "disabled" || blocking === "enabled") {

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "fs/promises";
+import { chmod, readFile, writeFile } from "fs/promises";
 import { Logger } from "homebridge";
 import { join } from "path";
 import { Agent, Dispatcher, request } from "undici";
@@ -38,6 +38,17 @@ type SessionResponse = {
 	took?: number;
 };
 
+// Only the key and message are kept, the rest of the body could contain sensitive data
+const describeApiError = (error: unknown): string => {
+	if (typeof error !== "object" || error === null) {
+		return String(error);
+	}
+
+	const { key, message } = error as { key?: string; message?: string };
+
+	return `${message} (${key})`;
+};
+
 export class PiholeClient {
 	private dispatcher?: Dispatcher;
 	private session?: Session;
@@ -64,6 +75,8 @@ export class PiholeClient {
 		return join(path, `pihole-session-${serialNumber}.json`);
 	}
 
+	// Never log or attach to errors the request body, the response body or the headers:
+	// they contain the password, the session id and the CSRF token.
 	private async makeRequest<Res>(
 		method: "GET" | "POST",
 		path: `/${string}`,
@@ -72,12 +85,7 @@ export class PiholeClient {
 	): Promise<PiholeResponse<Res>> {
 		const url = `${this.baseUrl}${path}`;
 
-		this.logInfo("Request", {
-			method,
-			body,
-			url,
-		});
-
+		const startedAt = Date.now();
 		const response = await request(url, {
 			method,
 			dispatcher: this.dispatcher,
@@ -89,22 +97,20 @@ export class PiholeClient {
 			},
 		});
 
+		const { statusCode } = response;
+
+		this.logInfo(`${method} ${path}: ${statusCode} (${Date.now() - startedAt} ms)`);
+
 		const responseBody = await response.body.json();
 
-		this.logInfo("Response", {
-			method,
-			body,
-			responseBody,
-			response: { ...response, body: {} },
-			url,
-		});
-
 		if (typeof responseBody !== "object" || responseBody === null) {
-			throw new Error("Invalid response", { cause: JSON.stringify({ response, responseBody }) });
+			throw new Error("Invalid response", { cause: { method, path, statusCode } });
 		}
 
 		if (throwOnError && "error" in responseBody) {
-			throw new Error("Api Error", { cause: JSON.stringify({ response, responseBody }) });
+			throw new Error(`Api Error: ${describeApiError(responseBody.error)}`, {
+				cause: { method, path, statusCode },
+			});
 		}
 
 		return { body: responseBody as Res, response };
@@ -138,7 +144,12 @@ export class PiholeClient {
 		}
 
 		try {
-			await writeFile(this.options.sessionPath, JSON.stringify(session), "utf-8");
+			await writeFile(this.options.sessionPath, JSON.stringify(session), {
+				encoding: "utf-8",
+				mode: 0o600,
+			});
+			// mode only applies to new files, restrict also the ones saved by previous versions
+			await chmod(this.options.sessionPath, 0o600);
 
 			this.logInfo("Session saved to disk");
 		} catch (e) {
@@ -158,12 +169,12 @@ export class PiholeClient {
 				throw new Error("Auth is required");
 			}
 
-			const { body, response } = await this.makeRequest<SessionResponse>("POST", "/auth", {
+			const { body } = await this.makeRequest<SessionResponse>("POST", "/auth", {
 				password: this.options.auth,
 			});
 
 			if (!body.session.valid) {
-				throw new Error("Auth not valid", { cause: JSON.stringify({ body, response }) });
+				throw new Error(`Auth not valid: ${body.session.message}`);
 			}
 
 			this.session = body.session;

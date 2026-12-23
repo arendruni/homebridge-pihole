@@ -3,6 +3,7 @@ import { PiholeClient } from "./piholeClient";
 import { LogLevel } from "./types";
 import { Logger } from "homebridge";
 import * as fs from "fs/promises";
+import { inspect } from "util";
 
 // Mock fs/promises
 jest.mock("fs/promises");
@@ -61,7 +62,7 @@ describe("PiholeClient", () => {
 		mockAgent = new MockAgent();
 		mockAgent.disableNetConnect();
 		setGlobalDispatcher(mockAgent);
-		jest.clearAllMocks();
+		jest.resetAllMocks();
 	});
 
 	it("should authenticate and get blocking status", async () => {
@@ -78,9 +79,50 @@ describe("PiholeClient", () => {
 
 		expect(response.body.blocking).toBe("enabled");
 		expect(mockLogger.info).toHaveBeenCalledWith(
-			expect.stringContaining("Request"),
-			expect.anything(),
+			expect.stringMatching(/^GET \/dns\/blocking: 200 \(\d+ ms\)$/),
 		);
+	});
+
+	it("should never log the password, the session id or the CSRF token", async () => {
+		const client = new PiholeClient(
+			{
+				baseUrl,
+				auth: "secret-password",
+				rejectUnauthorized: true,
+				logLevel: LogLevel.INFO,
+				sessionPath: "/tmp/session.json",
+			},
+			mockLogger,
+		);
+
+		const mockPool = mockAgent.get(baseUrl);
+		const headers = { "Set-Cookie": "sid=secret-sid" };
+		(fs.readFile as jest.Mock).mockRejectedValue(createEnoentError());
+		mockPool
+			.intercept({ path: "/api/auth", method: "GET" })
+			.reply(401, { session: { valid: false } });
+		mockPool
+			.intercept({ path: "/api/auth", method: "POST" })
+			.reply(
+				200,
+				{ session: { valid: true, sid: "secret-sid", csrf: "secret-csrf" } },
+				{ headers },
+			);
+		mockPool
+			.intercept({ path: "/api/dns/blocking", method: "GET" })
+			.reply(
+				400,
+				{ error: { key: "bad_request", message: "Bad request", hint: "secret-hint" } },
+				{ headers },
+			);
+
+		const error = await client.getBlocking().catch((e) => e);
+
+		expect(error.message).toBe("Api Error: Bad request (bad_request)");
+		expect(mockLogger.info).toHaveBeenCalled();
+
+		const logged = inspect([(mockLogger.info as jest.Mock).mock.calls, error], { depth: null });
+		expect(logged).not.toContain("secret");
 	});
 
 	it("should persist session to disk if configured", async () => {
@@ -97,11 +139,11 @@ describe("PiholeClient", () => {
 
 		await client.getBlocking();
 
-		expect(fs.writeFile).toHaveBeenCalledWith(
-			sessionPath,
-			expect.stringContaining("new-sid"),
-			"utf-8",
-		);
+		expect(fs.writeFile).toHaveBeenCalledWith(sessionPath, expect.stringContaining("new-sid"), {
+			encoding: "utf-8",
+			mode: 0o600,
+		});
+		expect(fs.chmod).toHaveBeenCalledWith(sessionPath, 0o600);
 	});
 
 	it("should load session from disk if available", async () => {
@@ -598,11 +640,11 @@ describe("PiholeClient", () => {
 		await client.getBlocking();
 
 		// Should save new session
-		expect(fs.writeFile).toHaveBeenCalledWith(
-			sessionPath,
-			expect.stringContaining("new-sid"),
-			"utf-8",
-		);
+		expect(fs.writeFile).toHaveBeenCalledWith(sessionPath, expect.stringContaining("new-sid"), {
+			encoding: "utf-8",
+			mode: 0o600,
+		});
+		expect(fs.chmod).toHaveBeenCalledWith(sessionPath, 0o600);
 	});
 
 	it("should handle session file with null value", async () => {
