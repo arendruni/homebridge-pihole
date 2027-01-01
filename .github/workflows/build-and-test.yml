@@ -40,5 +40,6 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
       - run: npm install
-      - name: Run PiholeClient Tests
-        run: npm run test:jest
+      # Fails when a line or branch of src is not covered by the unit tests
+      - name: Run unit tests with coverage
+        run: npm run test:coverage

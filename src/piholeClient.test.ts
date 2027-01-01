@@ -4,9 +4,12 @@ import { LogLevel } from "./types";
 import { Logger } from "homebridge";
 import * as fs from "fs/promises";
 import { inspect } from "util";
+import { setTimeout as sleep } from "timers/promises";
 
 // Mock fs/promises
 jest.mock("fs/promises");
+// The delay between login attempts: the tests don't wait for it
+jest.mock("timers/promises");
 
 const mockLogger = {
 	info: jest.fn(),
@@ -735,6 +738,19 @@ describe("PiholeClient", () => {
 			(mockLogger.info as jest.Mock).mock.calls.filter(([message]) => message.startsWith(prefix))
 				.length;
 
+		// Answers a read made with the given session id
+		const mockBlockingWithSession = (
+			mockPool: ReturnType<MockAgent["get"]>,
+			sid: string,
+			status: 200 | 401,
+		) =>
+			mockPool
+				.intercept({ path: "/api/dns/blocking", method: "GET", headers: { "X-FTL-SID": sid } })
+				.reply(
+					status,
+					status === 200 ? { blocking: "enabled" } : { error: { key: "unauthorized" } },
+				);
+
 		const mockLoginError = (mockPool: ReturnType<MockAgent["get"]>, key: string) =>
 			mockPool
 				.intercept({ path: "/api/auth", method: "POST" })
@@ -903,34 +919,26 @@ describe("PiholeClient", () => {
 		it("should wait for a login in progress when a delayed request is rejected", async () => {
 			const client = createClient();
 			const mockPool = mockAgent.get(baseUrl);
-			const mockBlocking = (sid: string, status: number) =>
-				mockPool
-					.intercept({ path: "/api/dns/blocking", method: "GET", headers: { "X-FTL-SID": sid } })
-					.reply(
-						status,
-						status === 200 ? { blocking: "enabled" } : { error: { key: "unauthorized" } },
-					);
-
 			// The first session is created
 			mockValidAuthSession(mockPool, "sid-1");
-			mockBlocking("sid-1", 200);
+			mockBlockingWithSession(mockPool, "sid-1", 200);
 			await client.getBlocking();
 
 			// A is rejected late, B is rejected now and replaces the session
-			mockBlocking("sid-1", 401).delay(100);
-			mockBlocking("sid-1", 401);
+			mockBlockingWithSession(mockPool, "sid-1", 401).delay(100);
+			mockBlockingWithSession(mockPool, "sid-1", 401);
 			mockValidAuthSession(mockPool, "sid-2");
-			mockBlocking("sid-2", 200);
+			mockBlockingWithSession(mockPool, "sid-2", 200);
 			const requestA = client.getBlocking();
 			await client.getBlocking();
 
 			// C finds the new session expired too, and logs in slowly
-			mockBlocking("sid-2", 401);
+			mockBlockingWithSession(mockPool, "sid-2", 401);
 			mockPool
 				.intercept({ path: "/api/auth", method: "POST" })
 				.reply(200, { session: { valid: true, sid: "sid-3" } })
 				.delay(200);
-			mockBlocking("sid-3", 200).times(2);
+			mockBlockingWithSession(mockPool, "sid-3", 200).times(2);
 			const requestC = client.getBlocking();
 
 			// A must wait for the login of C instead of retrying with the expired session
@@ -951,6 +959,236 @@ describe("PiholeClient", () => {
 
 			await expect(client.close()).resolves.toBeUndefined();
 			expect(mockLogger.error).toHaveBeenCalled();
+		});
+
+		it("should retry with the session that another request already renewed", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockValidAuthSession(mockPool, "sid-1");
+			mockBlockingWithSession(mockPool, "sid-1", 200);
+			await client.getBlocking();
+
+			// A is rejected late, B is rejected now and replaces the session
+			mockBlockingWithSession(mockPool, "sid-1", 401).delay(100);
+			mockBlockingWithSession(mockPool, "sid-1", 401);
+			mockValidAuthSession(mockPool, "sid-2");
+			mockBlockingWithSession(mockPool, "sid-2", 200).times(2);
+			const requestA = client.getBlocking();
+			await client.getBlocking();
+			await requestA;
+
+			// A retried with the session of B, without logging in again
+			expect(countLogs("POST /auth")).toBe(2);
+			mockAgent.assertNoPendingInterceptors();
+		});
+
+		it("should send the body again when a POST is retried", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			const body = JSON.stringify({ blocking: false, timer: 30 });
+			mockValidAuthSession(mockPool, "old-sid");
+			mockPool
+				.intercept({ path: "/api/dns/blocking", method: "POST", body })
+				.reply(401, { error: { key: "unauthorized", message: "Unauthorized" } });
+			mockValidAuthSession(mockPool, "new-sid");
+			mockPool
+				.intercept({
+					path: "/api/dns/blocking",
+					method: "POST",
+					body,
+					headers: { "X-FTL-SID": "new-sid" },
+				})
+				.reply(200, { blocking: "disabled", timer: 30 });
+
+			const result = await client.setBlocking(false, 30);
+
+			expect(result.body).toEqual({ blocking: "disabled", timer: 30 });
+			mockAgent.assertNoPendingInterceptors();
+		});
+
+		it("should give up a rate limited login after 4 attempts", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockLoginError(mockPool, "rate_limiting").times(4);
+
+			await expect(client.getBlocking()).rejects.toThrow("rate_limiting");
+
+			expect(countLogs("POST /auth: 429")).toBe(4);
+			// Between the attempts it waits 1 to 1.5 seconds
+			expect(sleep).toHaveBeenCalledTimes(3);
+			for (const [delay] of jest.mocked(sleep).mock.calls) {
+				expect(delay).toBeGreaterThanOrEqual(1000);
+				expect(delay).toBeLessThanOrEqual(1500);
+			}
+		});
+
+		it("should not retry the login on other errors", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockPool
+				.intercept({ path: "/api/auth", method: "POST" })
+				.reply(400, { error: { key: "bad_request", message: "Bad request" } });
+
+			await expect(client.getBlocking()).rejects.toThrow("Bad request (bad_request)");
+
+			expect(countLogs("POST /auth")).toBe(1);
+			expect(sleep).not.toHaveBeenCalled();
+		});
+
+		it("should read the session file only once", async () => {
+			const client = createClient({ sessionPath: "/tmp/pihole-session.json" });
+			const mockPool = mockAgent.get(baseUrl);
+			(fs.readFile as jest.Mock).mockResolvedValue(
+				JSON.stringify({ valid: true, sid: "saved-sid" }),
+			);
+
+			// The saved session expired
+			mockBlockingWithSession(mockPool, "saved-sid", 401);
+			mockValidAuthSession(mockPool, "sid-1");
+			mockBlockingWithSession(mockPool, "sid-1", 200);
+			await client.getBlocking();
+
+			// The new session expires too: the file now holds that one, no need to read it
+			mockBlockingWithSession(mockPool, "sid-1", 401);
+			mockValidAuthSession(mockPool, "sid-2");
+			mockBlockingWithSession(mockPool, "sid-2", 200);
+			await client.getBlocking();
+
+			expect(fs.readFile).toHaveBeenCalledTimes(1);
+			expect(fs.writeFile).toHaveBeenCalledTimes(2);
+			mockAgent.assertNoPendingInterceptors();
+		});
+
+		it("should keep on close a session loaded from disk", async () => {
+			const client = createClient({ sessionPath: "/tmp/pihole-session.json" });
+			const mockPool = mockAgent.get(baseUrl);
+			(fs.readFile as jest.Mock).mockResolvedValue(
+				JSON.stringify({ valid: true, sid: "saved-sid" }),
+			);
+			mockBlockingWithSession(mockPool, "saved-sid", 200);
+			await client.getBlocking();
+
+			await client.close();
+
+			expect(countLogs("POST /auth")).toBe(0);
+			// No logout is attempted: there is no reply mocked for it, so it would log an error
+			expect(countLogs("DELETE /auth")).toBe(0);
+			expect(mockLogger.error).not.toHaveBeenCalled();
+		});
+
+		it("should delete the session only once when closed twice", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockValidAuthSession(mockPool);
+			mockBlockingResponse(mockPool, "GET", { blocking: "enabled" });
+			await client.getBlocking();
+			mockPool.intercept({ path: "/api/auth", method: "DELETE" }).reply(204);
+
+			await client.close();
+			await client.close();
+
+			expect(countLogs("DELETE /auth")).toBe(1);
+		});
+
+		it.each([
+			{ description: "no request was made", auth },
+			{ description: "there is no password", auth: undefined },
+		])("should not log out when $description", async ({ auth }) => {
+			const client = createClient({ auth });
+			if (!auth) {
+				mockBlockingResponse(mockAgent.get(baseUrl), "GET", { blocking: "enabled" });
+				await client.getBlocking();
+			}
+
+			await client.close();
+
+			expect(countLogs("DELETE /auth")).toBe(0);
+			expect(mockLogger.error).not.toHaveBeenCalled();
+		});
+
+		it("should not log out when the login in progress fails", async () => {
+			const client = createClient();
+			mockAgent
+				.get(baseUrl)
+				.intercept({ path: "/api/auth", method: "POST" })
+				.reply(200, { session: { valid: false, message: "password incorrect" } })
+				.delay(50);
+
+			const request = client.getBlocking();
+			await client.close();
+
+			await expect(request).rejects.toThrow("Auth not valid: password incorrect");
+			expect(countLogs("DELETE /auth")).toBe(0);
+			expect(mockLogger.error).not.toHaveBeenCalled();
+		});
+
+		it("should reject the requests made after close, without logging in", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockValidAuthSession(mockPool);
+			mockBlockingResponse(mockPool, "GET", { blocking: "enabled" });
+			await client.getBlocking();
+			mockPool.intercept({ path: "/api/auth", method: "DELETE" }).reply(204);
+			await client.close();
+
+			await expect(client.getBlocking()).rejects.toThrow("The client is closed");
+			await expect(client.setBlocking(true)).rejects.toThrow("The client is closed");
+
+			expect(countLogs("POST /auth")).toBe(1);
+		});
+
+		it("should stop waiting for a logout that does not answer", async () => {
+			const client = createClient();
+			const mockPool = mockAgent.get(baseUrl);
+			mockValidAuthSession(mockPool);
+			mockBlockingResponse(mockPool, "GET", { blocking: "enabled" });
+			await client.getBlocking();
+			mockPool.intercept({ path: "/api/auth", method: "DELETE" }).reply(204).delay(1000);
+			// The real timeout is 3 seconds, shortened to keep the test fast
+			const timeout = jest.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.timeout(10));
+
+			await client.close();
+
+			expect(timeout).toHaveBeenCalledWith(3000);
+			expect(countLogs("DELETE /auth")).toBe(0);
+			expect(mockLogger.error).toHaveBeenCalledWith(
+				"Failed to close the session",
+				expect.anything(),
+			);
+			timeout.mockRestore();
+		});
+	});
+
+	describe("unexpected responses", () => {
+		it("should reject a response that is not JSON", async () => {
+			const client = new PiholeClient(
+				{ baseUrl, rejectUnauthorized: true, logLevel: LogLevel.INFO },
+				mockLogger,
+			);
+			mockAgent
+				.get(baseUrl)
+				.intercept({ path: "/api/dns/blocking", method: "GET" })
+				.reply(200, "<html>Not Pi-hole</html>", { headers: { "content-type": "text/html" } });
+
+			await expect(client.getBlocking()).rejects.toThrow(SyntaxError);
+		});
+
+		it("should keep the session after a network error", async () => {
+			const client = new PiholeClient(
+				{ baseUrl, auth, rejectUnauthorized: true, logLevel: LogLevel.INFO },
+				mockLogger,
+			);
+			const mockPool = mockAgent.get(baseUrl);
+			mockValidAuthSession(mockPool);
+			mockPool
+				.intercept({ path: "/api/dns/blocking", method: "GET" })
+				.replyWithError(new Error("Connection reset"));
+			mockBlockingResponse(mockPool, "GET", { blocking: "enabled" });
+
+			await expect(client.getBlocking()).rejects.toThrow("Connection reset");
+			await client.getBlocking();
+
+			mockAgent.assertNoPendingInterceptors();
 		});
 	});
 });

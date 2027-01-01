@@ -17,6 +17,7 @@
 		"prepublishOnly": "npm run build",
 		"test": "npm run test:jest && npm run test:e2e",
 		"test:jest": "jest --config jest.config.js",
+		"test:coverage": "jest --config jest.config.js --coverage",
 		"test:e2e": "jest --config jest.e2e.config.js --forceExit",
 		"prettify": "prettier --write 'src/*.{js,ts}' '*.json'",
 		"lint": "eslint 'src/*.{js,ts}'",
