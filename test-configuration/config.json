@@ -13,7 +13,7 @@
 			"name": "pi-hole - test",
 			"baseUrl": "https://pihole.raspi.io",
 			"rejectUnauthorized": false,
-			"auth": "998ed4d621742d0c2d85ed84173db569afa194d4597686cae947324aa58ab4bb",
+			"auth": "test-password",
 			"reversed": true,
 			"time": 120
 		}

@@ -83,6 +83,27 @@
 				],
 				"required": false,
 				"description": "Three different levels: 0: logging disabled, 1: logs only errors (Default), 2: also logs each request to Pi-hole and the blocking status. The password and the session are never logged."
+			},
+			"manufacturer": {
+				"title": "Manufacturer",
+				"type": "string",
+				"placeholder": "Raspberry Pi",
+				"required": false,
+				"description": "Custom manufacturer shown in HomeKit, default is Raspberry Pi."
+			},
+			"model": {
+				"title": "Model",
+				"type": "string",
+				"placeholder": "Pi-hole",
+				"required": false,
+				"description": "Custom model shown in HomeKit, default is Pi-hole."
+			},
+			"serial-number": {
+				"title": "Serial Number",
+				"type": "string",
+				"placeholder": "123-456-789",
+				"required": false,
+				"description": "Custom serial number shown in HomeKit, default is 123-456-789."
 			}
 		}
 	}
