@@ -1,7 +1,7 @@
 {
 	"name": "homebridge-pihole",
 	"displayName": "Pi-hole",
-	"version": "2.0.0-beta.0",
+	"version": "2.0.0-beta.1",
 	"description": "Pi-hole Switch for Homebridge: https://github.com/homebridge/homebridge",
 	"main": "dist/index.js",
 	"files": [
