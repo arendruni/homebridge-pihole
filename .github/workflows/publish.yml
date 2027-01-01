@@ -2,6 +2,11 @@ name: Publish
 on:
   release:
     types: [created]
+# The package is staged on npm with trusted publishing (OIDC), without a token.
+# It becomes public only after a maintainer approves it with 2FA: npm stage approve <id>
+permissions:
+  contents: read
+  id-token: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,9 +16,9 @@ jobs:
         with:
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
+      # npm stage needs npm 12
+      - run: npm install -g npm@12
       - run: npm install
       - run: npm run build
       # A GitHub pre-release goes to the beta tag on npm, so `latest` stays on the stable version
-      - run: npm publish ${{ github.event.release.prerelease && '--tag beta' || '' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm stage publish ${{ github.event.release.prerelease && '--tag beta' || '' }}
