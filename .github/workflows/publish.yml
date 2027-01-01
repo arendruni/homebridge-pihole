@@ -13,6 +13,7 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - run: npm install
       - run: npm run build
-      - run: npm publish
+      # A GitHub pre-release goes to the beta tag on npm, so `latest` stays on the stable version
+      - run: npm publish ${{ github.event.release.prerelease && '--tag beta' || '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
