@@ -11,7 +11,8 @@ This plugin publishes a virtual switch that disables Pi-hole, making it easier t
 
 ## Requirements
 
-- [Homebridge](https://github.com/nfarina/homebridge) - _HomeKit support for the impatient_
+- [Node.js](https://nodejs.org) 22 (>= 22.20), 24 or 26
+- [Homebridge](https://github.com/homebridge/homebridge) 1.8.5 or later, including 2.x - _HomeKit support for the impatient_
 - [Pi-hole](https://github.com/pi-hole/pi-hole) - _A black hole for Internet advertisements_
 
 ## Installation

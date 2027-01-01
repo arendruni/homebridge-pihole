@@ -4,6 +4,12 @@
 	"version": "1.1.0",
 	"description": "Pi-hole Switch for Homebridge: https://github.com/nfarina/homebridge",
 	"main": "dist/index.js",
+	"files": [
+		"dist",
+		"!dist/**/*.test.*",
+		"config.schema.json",
+		"sample-config.json"
+	],
 	"scripts": {
 		"build": "npm run clean && tsc",
 		"clean": "rm -rf ./dist",
@@ -32,26 +38,26 @@
 	},
 	"homepage": "https://github.com/arendruni/homebridge-pihole#readme",
 	"dependencies": {
-		"undici": "~7.5.0"
+		"undici": "~8.14.1"
 	},
 	"engines": {
-		"homebridge": "^1.6.0 || ^2.0.0-beta.0",
-		"node": "^20.7.0 || ^22 || ^24"
+		"homebridge": "^1.8.5 || ^2.0.0",
+		"node": "^22.20.0 || ^24 || ^26"
 	},
 	"devDependencies": {
+		"@eslint/js": "^10.0.1",
 		"@types/jest": "^30.0.0",
-		"@types/node": "^20",
-		"@typescript-eslint/eslint-plugin": "^8.24.1",
-		"@typescript-eslint/parser": "^8.24.1",
-		"eslint": "^8.57.1",
-		"homebridge": "^1.11.1",
+		"@types/node": "^22.20.8",
+		"eslint": "^10.17.0",
+		"homebridge": "^2.6.0",
 		"husky": "^9.1.7",
-		"jest": "^30.2.0",
-		"lint-staged": "^15.4.1",
-		"prettier": "^3.5.2",
-		"testcontainers": "^11.11.0",
-		"ts-jest": "^29.4.6",
-		"typescript": "^5"
+		"jest": "^30.5.2",
+		"lint-staged": "^17.7.1",
+		"prettier": "^3.10.3",
+		"testcontainers": "^12.2.3",
+		"ts-jest": "^29.4.15",
+		"typescript": "~6.0.3",
+		"typescript-eslint": "^8.77.0"
 	},
 	"lint-staged": {
 		"src/*.{js,ts}": [

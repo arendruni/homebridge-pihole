@@ -8,6 +8,8 @@
 		"noImplicitAny": true,
 		"outDir": "dist",
 		"strict": true,
+		"skipLibCheck": true,
+		"types": ["node", "jest"],
 		"esModuleInterop": true,
 		"forceConsistentCasingInFileNames": true
 	},
