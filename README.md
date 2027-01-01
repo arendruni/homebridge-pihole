@@ -58,7 +58,7 @@ See the [sample-config.json](sample-config.json) file to see an example of how t
 
 ### api_seats_exceeded
 
-This error occurs when the maximum number of Pi-hole API sessions is reached. By default, the plugin does not persist sessions, so each time Homebridge restarts, a new session is created. To fix this, you can:
+This error occurs when the maximum number of Pi-hole API sessions is reached. By default, the plugin does not persist sessions: it creates a new one each time Homebridge starts and deletes it when Homebridge stops. If Homebridge is not stopped cleanly, the session is left on Pi-hole until it expires. To fix this, you can:
 
 1. Enable `persistSession` in the configuration.
 2. Delete old sessions that are not expired (from Pi-hole `/admin/settings/api` page remove session with userAgent `homebridge-pihole`).
