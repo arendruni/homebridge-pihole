@@ -12,10 +12,10 @@
 				"description": "A unique name for the accessory. It will be used as the accessory name in HomeKit."
 			},
 			"auth": {
-				"title": "Auth Token",
+				"title": "Password",
 				"type": "string",
 				"required": false,
-				"description": "Pi-hole auth token."
+				"description": "Pi-hole password, or app password when using 2FA. Leave it empty if Pi-hole has no password."
 			},
 			"rejectUnauthorized": {
 				"title": "Reject Unauthorized",
@@ -60,7 +60,7 @@
 				"type": "boolean",
 				"default": false,
 				"required": false,
-				"description": "If the session should be persisted to disk. Default is false."
+				"description": "Save the Pi-hole session in the Homebridge storage folder and use it again after a restart, instead of deleting it when Homebridge stops. Default is false."
 			},
 			"logLevel": {
 				"title": "Logging level",
@@ -82,7 +82,7 @@
 					}
 				],
 				"required": false,
-				"description": "Three different levels: 0: logging disabled, 1: logs only HTTP errors (Default), 2: logs each HTTP response."
+				"description": "Three different levels: 0: logging disabled, 1: logs only errors (Default), 2: also logs each request to Pi-hole and the blocking status. The password and the session are never logged."
 			}
 		}
 	}
