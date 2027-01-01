@@ -12,8 +12,98 @@ const CONFIG_PATH = path.join(STORAGE_PATH, "config.json");
 describe("Pihole Plugin E2E with Docker", () => {
 	let container: StartedTestContainer;
 	let hbProcess: ChildProcess;
+	// Everything Homebridge printed since it was last started
+	let hbOutput = "";
 	let piholeUrl: string;
 	const piholePassword = "test-password";
+
+	const startHomebridge = async () => {
+		// The bin file name differs between Homebridge 1.x and 2.x, so read it from the manifest
+		const hbRoot = path.resolve(__dirname, "../node_modules/homebridge");
+		const hbManifest = JSON.parse(fs.readFileSync(path.join(hbRoot, "package.json"), "utf-8"));
+		const hbBin = path.join(hbRoot, hbManifest.bin.homebridge);
+
+		hbOutput = "";
+		hbProcess = spawn(
+			process.execPath,
+			[
+				hbBin,
+				"-U",
+				STORAGE_PATH,
+				"-P",
+				path.resolve(__dirname, "../"),
+				"-I",
+				"--no-qrcode",
+				"--no-timestamp",
+			],
+			{ env: { ...process.env } },
+		);
+
+		// Keep the output visible, and keep it for the checks on the logs
+		const onOutput = (data: Buffer) => {
+			hbOutput += data;
+			process.stdout.write(data);
+		};
+		hbProcess.stdout?.on("data", onOutput);
+		hbProcess.stderr?.on("data", onOutput);
+
+		// Give it a moment to initialize
+		await new Promise((resolve) => setTimeout(resolve, 5000));
+	};
+
+	// Stops Homebridge like the service manager does, so the plugin can log out
+	const stopHomebridge = async () => {
+		if (!hbProcess || hbProcess.exitCode !== null) {
+			return;
+		}
+
+		const exited = new Promise((resolve) => hbProcess.once("exit", resolve));
+		hbProcess.kill("SIGINT");
+		await exited;
+	};
+
+	// Counts the lines Homebridge printed that contain all the given texts
+	const countLogLines = (...texts: string[]) =>
+		hbOutput.split("\n").filter((line) => texts.every((text) => line.includes(text))).length;
+
+	// Runs a request on the Pi-hole API as an admin, with a session of its own
+	const asPiholeAdmin = async <T>(action: (headers: { "X-FTL-SID": string }) => Promise<T>) => {
+		const login = await request(`${piholeUrl}/api/auth`, {
+			method: "POST",
+			body: JSON.stringify({ password: piholePassword }),
+		});
+		const { session } = (await login.body.json()) as any;
+		const headers = { "X-FTL-SID": session.sid };
+
+		try {
+			return await action(headers);
+		} finally {
+			const logout = await request(`${piholeUrl}/api/auth`, { method: "DELETE", headers });
+			await logout.body.dump();
+		}
+	};
+
+	// The sessions the plugin has open on Pi-hole
+	const getPluginSessions = () =>
+		asPiholeAdmin(async (headers) => {
+			const response = await request(`${piholeUrl}/api/auth/sessions`, { headers });
+			const { sessions } = (await response.body.json()) as any;
+			return sessions.filter((session: any) => session.user_agent === "homebridge-pihole");
+		});
+
+	// Deletes the plugin sessions, like when they expire
+	const deletePluginSessions = async () => {
+		const sessions = await getPluginSessions();
+		await asPiholeAdmin(async (headers) => {
+			for (const session of sessions) {
+				const response = await request(`${piholeUrl}/api/auth/session/${session.id}`, {
+					method: "DELETE",
+					headers,
+				});
+				await response.body.dump();
+			}
+		});
+	};
 
 	// Helper to get Pi-hole status directly from the container using CLI
 	const getPiholeStatus = async () => {
@@ -91,6 +181,17 @@ describe("Pihole Plugin E2E with Docker", () => {
 		const data = (await body.json()) as any;
 		return data.characteristics[0].value;
 	};
+
+	// Reads the switch of an accessory, like HomeKit does
+	const readSwitch = async (name: string) => {
+		const acc = await getAccessory(name);
+		const switchService = acc.services.find((s: any) => s.type.includes("49"));
+		const onChar = switchService.characteristics.find((c: any) => c.type.includes("25"));
+		return getCharacteristicValue(acc.aid, onChar.iid);
+	};
+
+	// The accessories with the right password, each one has its own session
+	const ACCESSORIES_WITH_SESSION = ["Pihole Normal", "Pihole Reversed", "Pihole Timer", "Pihole Persist"];
 
 	// Helper to wait for characteristic to reach expected value
 	const waitForCharacteristicValue = async (
@@ -197,41 +298,15 @@ describe("Pihole Plugin E2E with Docker", () => {
 		};
 		fs.writeFileSync(CONFIG_PATH, JSON.stringify(config));
 
-		// Initialize Homebridge
 		console.log("Starting Homebridge...");
-		// The bin file name differs between Homebridge 1.x and 2.x, so read it from the manifest
-		const hbRoot = path.resolve(__dirname, "../node_modules/homebridge");
-		const hbManifest = JSON.parse(fs.readFileSync(path.join(hbRoot, "package.json"), "utf-8"));
-		const hbBin = path.join(hbRoot, hbManifest.bin.homebridge);
-
-		hbProcess = spawn(
-			process.execPath,
-			[
-				hbBin,
-				"-U",
-				STORAGE_PATH,
-				"-P",
-				path.resolve(__dirname, "../"),
-				"-I",
-				"--no-qrcode",
-				"--no-timestamp",
-			],
-			{
-				stdio: "inherit",
-				env: { ...process.env },
-			},
-		);
-
-		// Give it a moment to initialize
-		await new Promise((resolve) => setTimeout(resolve, 5000));
+		await startHomebridge();
 	}, 300000);
 
 	afterAll(async () => {
+		// Homebridge first: on shutdown the plugin logs out from Pi-hole
+		await stopHomebridge();
 		if (container) {
 			await container.stop();
-		}
-		if (hbProcess) {
-			hbProcess.kill();
 		}
 	});
 
@@ -334,6 +409,16 @@ describe("Pihole Plugin E2E with Docker", () => {
 				expect(session.valid).toBe(true);
 			}
 		});
+
+		it("should make the session file readable only by its owner", async () => {
+			await readSwitch("Pihole Persist");
+
+			const files = fs.readdirSync(STORAGE_PATH);
+			const sessionFile = files.find((f) => f.startsWith("pihole-session-"));
+			const { mode } = fs.statSync(path.join(STORAGE_PATH, sessionFile!));
+
+			expect(mode & 0o777).toBe(0o600);
+		});
 	});
 
 	describe("Accessory Information", () => {
@@ -393,5 +478,61 @@ describe("Pihole Plugin E2E with Docker", () => {
 				expect(response.statusCode).not.toBe(204); // 204 is Success for simple requests
 			}
 		});
+	});
+
+	describe("Sessions", () => {
+		it("should log in once when simultaneous reads find the session deleted", async () => {
+			await readSwitch("Pihole Normal");
+			await deletePluginSessions();
+			const loginsBefore = countLogLines("[Pihole Normal]", "POST /auth");
+
+			const acc = await getAccessory("Pihole Normal");
+			const switchService = acc.services.find((s: any) => s.type.includes("49"));
+			const onChar = switchService.characteristics.find((c: any) => c.type.includes("25"));
+			const values = await Promise.all(
+				[1, 2, 3, 4, 5].map(() => getCharacteristicValue(acc.aid, onChar.iid)),
+			);
+
+			for (const value of values) {
+				expect([true, 1]).toContain(value);
+			}
+			expect(countLogLines("[Pihole Normal]", "POST /auth") - loginsBefore).toBe(1);
+		});
+
+		it("should never log the passwords", async () => {
+			// The logs are checked only after some logins, otherwise the test would prove nothing
+			expect(countLogLines("POST /auth")).toBeGreaterThan(0);
+
+			expect(hbOutput).not.toContain(piholePassword);
+			expect(hbOutput).not.toContain("wrong-password");
+		});
+	});
+
+	// Keep these last: they stop and restart Homebridge
+	describe("Shutdown", () => {
+		it("should delete the sessions when Homebridge stops, except the persisted one", async () => {
+			for (const name of ACCESSORIES_WITH_SESSION) {
+				await readSwitch(name);
+			}
+			expect(await getPluginSessions()).toHaveLength(ACCESSORIES_WITH_SESSION.length);
+
+			await stopHomebridge();
+
+			expect(countLogLines("DELETE /auth: 204")).toBe(ACCESSORIES_WITH_SESSION.length - 1);
+			expect(countLogLines("Failed to close the session")).toBe(0);
+			expect(await getPluginSessions()).toHaveLength(1);
+		}, 30000);
+
+		it("should use the persisted session again after a restart", async () => {
+			await startHomebridge();
+
+			for (const name of ACCESSORIES_WITH_SESSION) {
+				await readSwitch(name);
+			}
+
+			expect(countLogLines("[Pihole Persist]", "Session loaded from disk")).toBe(1);
+			expect(countLogLines("[Pihole Persist]", "POST /auth")).toBe(0);
+			expect(await getPluginSessions()).toHaveLength(ACCESSORIES_WITH_SESSION.length);
+		}, 30000);
 	});
 });
