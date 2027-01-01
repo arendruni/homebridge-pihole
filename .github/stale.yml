@@ -1,10 +1,14 @@
-daysUntilStale: 20
-daysUntilClose: 7
+# Configuration for the Stale app: https://github.com/probot/stale
+# Only issues: pull requests, like a stack waiting for a beta test, are handled by hand
+only: issues
+daysUntilStale: 60
+daysUntilClose: 14
 exemptLabels:
   - pinned
   - security
   - enhancement
-staleLabel: wontfix
+# A label of its own, so inactive bug reports are not marked as wontfix
+staleLabel: stale
 markComment: >
   This issue has been automatically marked as stale because it has not had
   recent activity. It will be closed if no further activity occurs. Thank you

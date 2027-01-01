@@ -2,7 +2,7 @@
 	"name": "homebridge-pihole",
 	"displayName": "Pi-hole",
 	"version": "1.1.0",
-	"description": "Pi-hole Switch for Homebridge: https://github.com/nfarina/homebridge",
+	"description": "Pi-hole Switch for Homebridge: https://github.com/homebridge/homebridge",
 	"main": "dist/index.js",
 	"files": [
 		"dist",
